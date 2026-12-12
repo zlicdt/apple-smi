@@ -337,6 +337,23 @@ fn fan_index_from_key(k: &str) -> Option<u8> {
     }
 }
 
+/// GPU temperature keys on M3, which reuses the `Tf` prefix it also uses for the
+/// performance-core sensors (`Tf04`, `Tf09`, `Tf0A`, …). Matching `Tf` by prefix
+/// there would mix twelve CPU cores into the GPU average, so only these four-char
+/// keys are treated as GPU sensors (source: exelban/stats, Modules/Sensors/values.swift).
+const M3_GPU_TEMP_KEYS: [&str; 8] = [
+    "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A",
+];
+
+/// Whether an SMC key is a GPU temperature sensor.
+///
+/// M1/M2/M4/M5/M6 expose them as `Tg*`; M3 uses the eight `Tf` keys above.
+/// Erring on the strict side is deliberate: a missed sensor shows `N/A`, while a
+/// misclassified one would silently report a CPU core as the GPU temperature.
+fn is_gpu_temp_key(key: &str) -> bool {
+    key.starts_with("Tg") || M3_GPU_TEMP_KEYS.contains(&key)
+}
+
 /// Read CPU/GPU temps (Tp/Te/Tg) + fan RPM (F?Ac) via SMC.
 /// This is intentionally "multi-machine" friendly: it discovers keys at runtime instead of hardcoding a model list.
 pub fn read_smc_snapshot() -> Result<SmcSnapshot> {
@@ -371,9 +388,9 @@ pub fn read_smc_snapshot() -> Result<SmcSnapshot> {
             continue;
         }
 
-        // Temps: GPU temperatures are exposed as SMC float keys ("flt ") starting with "Tg" on macOS 14+ available in SMC
-        // We use this to filter GPU temp, skip values <= 0
-        if !k.starts_with("Tg") {
+        // Temps: GPU temperatures are exposed as SMC float keys ("flt ").
+        // Skip values <= 0.
+        if !is_gpu_temp_key(&k) {
             continue;
         }
 
