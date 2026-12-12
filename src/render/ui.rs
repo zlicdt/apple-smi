@@ -13,6 +13,7 @@ use crate::pwrmtcs;
 use crate::smc;
 use crate::syspf;
 use crate::utils;
+use crate::ioaccel;
 fn pad(s: &str, width: usize) -> String {
     let char_count = s.chars().count();
     if char_count >= width {
@@ -112,6 +113,7 @@ pub fn print_card(
     p: &pwrmtcs::GpuMetrics,
     v: &ioreg::VramInfo,
     s: &smc::SmcSnapshot,
+    u: &ioaccel::UtilsInfo,
 ) {
     let name: &str = g.name.as_str();
     let bus: &str = g.bus_label();
@@ -136,8 +138,8 @@ pub fn print_card(
         (Some(inuse), Some(alloc)) => format!("{:>22}", format!("{}MiB / {}MiB", inuse, alloc)),
         _ => String::from("N/A"),
     };
-    let gpu_residency = match p.gpu_hw_residency {
-        Some(v) => format!("{:>7}", format!("{:.0}%", v.trunc())),
+    let gpu_util = match u.util {
+        Some(v) => format!("{:>7}", format!("{}%", v)),
         None => format!("{:>7}", "N/A"),
     };
     let fan_speed = match s.fans.iter().map(|f| f.rpm).reduce(|a, b| a + b) {
@@ -159,7 +161,7 @@ pub fn print_card(
         [
             format!(" {} {}    {}", fan_speed, gpu_temp, gpu_sw_state), // Fan speed and Temp not available
             format!("{} mW |", pwr),
-            format!("{} | {}     Default", vram_status, gpu_residency),
+            format!("{} | {}     Default", vram_status, gpu_util),
         ],
         // Line 3! empty line
         [String::from(""), String::from("|"), String::from("|")],

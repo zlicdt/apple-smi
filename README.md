@@ -41,9 +41,8 @@ sudo ./target/release/apple-smi
 - Because of use of `powermetrics`, this program needs **root** permissions to measure
     - Performance state
     - Frequency
-    - GPU utilization
     - Processes
-    
+
     **Rootless is working in progress...**
 
 ## Tips
@@ -56,7 +55,7 @@ cargo run
 ```
 
 ## How it works
-It shells out to `system_profiler` `powermetrics` `ioreg`, and get information from `SMC`.
+It reads GPU utilization from `IOAccelerator`'s `PerformanceStatistics`, shells out to `system_profiler` `powermetrics` `ioreg`, and gets information from `SMC`.
 
 ## Contributing
 Issues and PRs welcome. Run `cargo fmt` and `cargo clippy` before sending changes.
