@@ -7,6 +7,7 @@
  */
 use crate::ioaccel;
 use crate::ioreg;
+use crate::ioreport;
 use crate::pwrmtcs;
 use crate::smc;
 use crate::syspf;
@@ -23,11 +24,11 @@ pub fn render() -> Result<()> {
     } else {
         pwrmtcs::GpuMetrics {
             gpu_hw_freq: None,
-            gpu_sw_state: None,
             // gpu_pwr: None,
         }
     };
     let gpu_util = ioaccel::gpu_utilization()?;
+    let gpu_stats = ioreport::sample_gpu_stats(200).unwrap_or_default();
     let ioreg_outs = ioreg::run_ioreg()?;
     let smc_outs = smc::read_smc_snapshot()?;
     let os_label = os_ver
@@ -43,7 +44,15 @@ pub fn render() -> Result<()> {
     ui::print_title();
     ui::print_div_str(2);
     for (i, g) in root.gpus.iter().enumerate() {
-        ui::print_card(i, g, &pwrmtcs_outs, &ioreg_outs, &smc_outs, &gpu_util);
+        ui::print_card(
+            i,
+            g,
+            &pwrmtcs_outs,
+            &ioreg_outs,
+            &smc_outs,
+            &gpu_util,
+            &gpu_stats,
+        );
     }
     ui::print_empty_line();
     ui::print_tprocess_header();

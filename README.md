@@ -39,7 +39,6 @@ sudo ./target/release/apple-smi
 ## Requirements
 - Apple Silicon Macs
 - Because of use of `powermetrics`, this program needs **root** permissions to measure
-    - Performance state
     - Frequency
     - Processes
 
@@ -55,7 +54,7 @@ cargo run
 ```
 
 ## How it works
-It reads GPU utilization from `IOAccelerator`'s `PerformanceStatistics`, shells out to `system_profiler` `powermetrics` `ioreg`, and gets information from `SMC`.
+It reads GPU utilization from `IOAccelerator`'s `PerformanceStatistics`, GPU performance state from `IOReport`, shells out to `system_profiler` `powermetrics` `ioreg`, and gets information from `SMC`.
 
 ## Contributing
 Issues and PRs welcome. Run `cargo fmt` and `cargo clippy` before sending changes.

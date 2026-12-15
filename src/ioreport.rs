@@ -3,7 +3,7 @@
  * apple-smi: Apple Silicon System Management Interface
  * Copyright (C) 2026 zlicdt@ReSpringClipsNeko
  * ioreport.rs
- * Fetch GPU power data via IOReport private API.
+ * Fetch GPU power and performance state via IOReport private API.
  */
 
 use anyhow::{Result, anyhow};
@@ -91,6 +91,9 @@ unsafe extern "C" {
     fn IOReportChannelGetUnitLabel(chan: CFDictionaryRef) -> CFStringRef;
 
     fn IOReportSimpleGetIntegerValue(chan: CFDictionaryRef, idx: i32) -> i64;
+
+    fn IOReportStateGetCount(chan: CFDictionaryRef) -> i32;
+    fn IOReportStateGetResidency(chan: CFDictionaryRef, idx: i32) -> i64;
 }
 
 fn cfstr(s: &str) -> Result<CFStringRef> {
@@ -126,7 +129,7 @@ fn from_cfstr(s: CFStringRef) -> String {
 
 fn dict_get(dict: CFDictionaryRef, key: &str) -> Option<*const c_void> {
     let k = cfstr(key).ok()?;
-    let v = unsafe { CFDictionaryGetValue(dict, k as *const c_void) };
+    let v = unsafe { CFDictionaryGetValue(dict, k) };
     unsafe { CFRelease(k as CFTypeRef) };
     if v.is_null() { None } else { Some(v) }
 }
@@ -142,36 +145,43 @@ fn energy_delta_to_watts(energy_delta: f32, unit: &str, dt_ms: u64) -> Result<f3
     }
 }
 
-/// Persistent subscription + previous sample caching (macmon-style).
-struct EnergyModelSampler {
-    subs: IOReportSubscriptionRef,
-    chan: CFMutableDictionaryRef,
-    prev: Option<(CFDictionaryRef, Instant)>,
+fn copy_channels(group: &str, subgroup: Option<&str>) -> Result<CFMutableDictionaryRef> {
+    let group_cf = cfstr(group)?;
+    let subgroup_cf = match subgroup {
+        Some(s) => Some(cfstr(s)?),
+        None => None,
+    };
+
+    let channels =
+        unsafe { IOReportCopyChannelsInGroup(group_cf, subgroup_cf.unwrap_or(null()), 0, 0, 0) };
+    unsafe {
+        CFRelease(group_cf as CFTypeRef);
+        if let Some(s) = subgroup_cf {
+            CFRelease(s as CFTypeRef);
+        }
+    }
+    if channels.is_null() {
+        return Err(anyhow!("IOReportCopyChannelsInGroup(\"{group}\") failed"));
+    }
+
+    let count = unsafe { CFDictionaryGetCount(channels) };
+    let mutable = unsafe { CFDictionaryCreateMutableCopy(kCFAllocatorDefault, count, channels) };
+    unsafe { CFRelease(channels as CFTypeRef) };
+    if mutable.is_null() {
+        return Err(anyhow!("CFDictionaryCreateMutableCopy failed"));
+    }
+    Ok(mutable)
 }
 
-impl EnergyModelSampler {
-    /// Subscribe to IOReport group: "Energy Model".
-    fn new() -> Result<Self> {
-        let group = cfstr("Energy Model")?;
-        let channels = unsafe { IOReportCopyChannelsInGroup(group, null(), 0, 0, 0) };
-        unsafe { CFRelease(group as CFTypeRef) };
+struct Sampler {
+    subs: IOReportSubscriptionRef,
+    chan: CFMutableDictionaryRef,
+    prev: (CFDictionaryRef, Instant),
+}
 
-        if channels.is_null() {
-            return Err(anyhow!(
-                "IOReportCopyChannelsInGroup(\"Energy Model\") failed"
-            ));
-        }
-
-        let chan = unsafe {
-            let count = CFDictionaryGetCount(channels);
-            let m = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, count, channels);
-            CFRelease(channels as CFTypeRef);
-            m
-        };
-        if chan.is_null() {
-            return Err(anyhow!("CFDictionaryCreateMutableCopy failed"));
-        }
-
+impl Sampler {
+    fn new(group: &str, subgroup: Option<&str>) -> Result<Self> {
+        let chan = copy_channels(group, subgroup)?;
         let mut subbed: CFMutableDictionaryRef = null_mut();
         let subs = unsafe { IOReportCreateSubscription(null(), chan, &mut subbed, 0, null()) };
         unsafe {
@@ -179,104 +189,47 @@ impl EnergyModelSampler {
                 CFRelease(subbed as CFTypeRef);
             }
         }
-
         if subs.is_null() {
             unsafe { CFRelease(chan as CFTypeRef) };
             return Err(anyhow!("IOReportCreateSubscription failed"));
         }
 
+        let sample = unsafe { IOReportCreateSamples(subs, chan, null()) };
         Ok(Self {
             subs,
             chan,
-            prev: None,
+            prev: (sample, Instant::now()),
         })
     }
 
-    fn raw_sample(&self) -> (CFDictionaryRef, Instant) {
-        let s = unsafe { IOReportCreateSamples(self.subs, self.chan, null()) };
-        (s, Instant::now())
-    }
-
-    /// Sample GPU power in Watts over `window_ms`, averaging over `slices` sub-samples.
-    ///
-    /// macmon splits each refresh window into 4 slices by default to reduce jitter.
-    fn sample_gpu_power_w(&mut self, window_ms: u64, slices: usize) -> Result<Option<f32>> {
-        let slices = slices.clamp(1, 32);
-        let step = window_ms / slices as u64;
-
-        let mut prev = self.prev.take().unwrap_or_else(|| self.raw_sample());
-        let mut acc_watts = 0.0f32;
-        let mut got_any = false;
-
-        for _ in 0..slices {
-            std::thread::sleep(Duration::from_millis(step));
-            let next = self.raw_sample();
-
-            // Use *real* elapsed time (macmon does this), avoid division by zero.
-            let dt_ms = next.1.duration_since(prev.1).as_millis().max(1) as u64;
-
-            let delta = unsafe { IOReportCreateSamplesDelta(prev.0, next.0, null()) };
-            unsafe { CFRelease(prev.0 as CFTypeRef) };
-            prev = next;
-
-            if delta.is_null() {
-                continue;
+    fn delta_now(&mut self) -> Option<(CFDictionaryRef, u64)> {
+        let next = unsafe {
+            (
+                IOReportCreateSamples(self.subs, self.chan, null()),
+                Instant::now(),
+            )
+        };
+        let dt_ms = next.1.duration_since(self.prev.1).as_millis().max(1) as u64;
+        let delta = unsafe { IOReportCreateSamplesDelta(self.prev.0, next.0, null()) };
+        unsafe {
+            if !self.prev.0.is_null() {
+                CFRelease(self.prev.0 as CFTypeRef);
             }
-
-            let arr = match dict_get(delta, "IOReportChannels") {
-                Some(v) => v as CFArrayRef,
-                None => {
-                    unsafe { CFRelease(delta as CFTypeRef) };
-                    continue;
-                }
-            };
-
-            let n = unsafe { CFArrayGetCount(arr) };
-            for i in 0..n {
-                let item = unsafe { CFArrayGetValueAtIndex(arr, i) } as CFDictionaryRef;
-                if item.is_null() {
-                    continue;
-                }
-
-                let chan_name = from_cfstr(unsafe { IOReportChannelGetChannelName(item) });
-
-                // macmon targets "GPU Energy" (some models may have a prefix; suffix match is safer).
-                if chan_name != "GPU Energy" && !chan_name.ends_with("GPU Energy") {
-                    continue;
-                }
-
-                let unit = from_cfstr(unsafe { IOReportChannelGetUnitLabel(item) });
-                let val = unsafe { IOReportSimpleGetIntegerValue(item, 0) } as f32;
-
-                acc_watts += energy_delta_to_watts(val, &unit, dt_ms)?;
-                got_any = true;
-            }
-
-            unsafe { CFRelease(delta as CFTypeRef) };
         }
-
-        self.prev = Some(prev);
-
-        if got_any {
-            Ok(Some(acc_watts / slices as f32))
+        self.prev = next;
+        if delta.is_null() {
+            None
         } else {
-            Ok(None)
+            Some((delta, dt_ms))
         }
-    }
-
-    /// Convenience: macmon-like default (4 slices).
-    fn sample_gpu_power_w_default(&mut self, window_ms: u64) -> Result<Option<f32>> {
-        self.sample_gpu_power_w(window_ms, 4)
     }
 }
 
-impl Drop for EnergyModelSampler {
+impl Drop for Sampler {
     fn drop(&mut self) {
         unsafe {
-            if let Some((p, _)) = self.prev.take() {
-                if !p.is_null() {
-                    CFRelease(p as CFTypeRef);
-                }
+            if !self.prev.0.is_null() {
+                CFRelease(self.prev.0 as CFTypeRef);
             }
             if !self.chan.is_null() {
                 CFRelease(self.chan as CFTypeRef);
@@ -288,9 +241,104 @@ impl Drop for EnergyModelSampler {
     }
 }
 
-/// One-shot helper (creates subscription each call).
-/// Prefer using `EnergyModelSampler` for repeated sampling.
-pub fn sample_gpu_power_once(window_ms: u64) -> Result<Option<f32>> {
-    let mut s = EnergyModelSampler::new()?;
-    s.sample_gpu_power_w_default(window_ms)
+fn slice_gpu_power_w(delta: CFDictionaryRef, dt_ms: u64) -> Result<Option<f32>> {
+    let Some(channels) = dict_get(delta, "IOReportChannels") else {
+        return Ok(None);
+    };
+    let arr = channels as CFArrayRef;
+    let n = unsafe { CFArrayGetCount(arr) };
+    let mut watts = 0.0f32;
+    let mut found = false;
+    for i in 0..n {
+        let channel = unsafe { CFArrayGetValueAtIndex(arr, i) } as CFDictionaryRef;
+        if channel.is_null() {
+            continue;
+        }
+        let name = from_cfstr(unsafe { IOReportChannelGetChannelName(channel) });
+        if name != "GPU Energy" && !name.ends_with("GPU Energy") {
+            continue;
+        }
+        let unit = from_cfstr(unsafe { IOReportChannelGetUnitLabel(channel) });
+        let value = unsafe { IOReportSimpleGetIntegerValue(channel, 0) } as f32;
+        watts += energy_delta_to_watts(value, &unit, dt_ms)?;
+        found = true;
+    }
+    Ok(found.then_some(watts))
+}
+
+fn add_state_residencies(delta: CFDictionaryRef, totals: &mut Vec<i64>) {
+    let Some(channels) = dict_get(delta, "IOReportChannels") else {
+        return;
+    };
+    let arr = channels as CFArrayRef;
+    if unsafe { CFArrayGetCount(arr) } == 0 {
+        return;
+    }
+    let channel = unsafe { CFArrayGetValueAtIndex(arr, 0) } as CFDictionaryRef;
+    if channel.is_null() {
+        return;
+    }
+    let count = unsafe { IOReportStateGetCount(channel) };
+    if count <= 0 {
+        return;
+    }
+    let count = count as usize;
+    if totals.len() < count {
+        totals.resize(count, 0);
+    }
+    for (idx, total) in totals.iter_mut().enumerate().skip(1) {
+        *total += unsafe { IOReportStateGetResidency(channel, idx as i32) };
+    }
+}
+
+#[derive(Default)]
+pub struct GpuStats {
+    pub power_w: Option<f32>,
+    pub perf_state: Option<usize>,
+}
+
+pub fn sample_gpu_stats(window_ms: u64) -> Result<GpuStats> {
+    let slices = 4;
+    let step = window_ms / slices as u64;
+    let mut power = Sampler::new("Energy Model", None)?;
+    let mut state = Sampler::new("GPU Stats", Some("GPU Performance States"))?;
+
+    let mut acc_watts = 0.0f32;
+    let mut got_power = false;
+    let mut residencies: Vec<i64> = Vec::new();
+
+    for _ in 0..slices {
+        std::thread::sleep(Duration::from_millis(step));
+
+        if let Some((delta, dt_ms)) = power.delta_now() {
+            let watts = slice_gpu_power_w(delta, dt_ms);
+            unsafe { CFRelease(delta as CFTypeRef) };
+            if let Some(w) = watts? {
+                acc_watts += w;
+                got_power = true;
+            }
+        }
+
+        if let Some((delta, _)) = state.delta_now() {
+            add_state_residencies(delta, &mut residencies);
+            unsafe { CFRelease(delta as CFTypeRef) };
+        }
+    }
+
+    let perf_state = if residencies.is_empty() {
+        None
+    } else {
+        let mut best = (0usize, 0i64);
+        for (idx, &residency) in residencies.iter().enumerate() {
+            if residency > best.1 {
+                best = (idx, residency);
+            }
+        }
+        Some(best.0)
+    };
+
+    Ok(GpuStats {
+        power_w: got_power.then(|| acc_watts / slices as f32),
+        perf_state,
+    })
 }

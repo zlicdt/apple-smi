@@ -6,6 +6,7 @@
  * Construct output text.
  */
 
+use crate::ioaccel;
 use crate::ioreg;
 use crate::ioreport;
 use crate::mtlapi;
@@ -13,7 +14,6 @@ use crate::pwrmtcs;
 use crate::smc;
 use crate::syspf;
 use crate::utils;
-use crate::ioaccel;
 fn pad(s: &str, width: usize) -> String {
     let char_count = s.chars().count();
     if char_count >= width {
@@ -114,6 +114,7 @@ pub fn print_card(
     v: &ioreg::VramInfo,
     s: &smc::SmcSnapshot,
     u: &ioaccel::UtilsInfo,
+    io: &ioreport::GpuStats,
 ) {
     let name: &str = g.name.as_str();
     let bus: &str = g.bus_label();
@@ -126,11 +127,11 @@ pub fn print_card(
         false => "Off",
     };
     let disp_a = format!("{:>3}", status);
-    let pwr = match ioreport::sample_gpu_power_once(200) {
-        Ok(Some(w)) => format!("{:>6.0}", w * 1000.0),
+    let pwr = match io.power_w {
+        Some(w) => format!("{:>6.0}", w * 1000.0),
         _ => format!("{:>6}", "N/A"),
     };
-    let gpu_sw_state = match p.gpu_sw_state {
+    let perf_state = match io.perf_state {
         Some(idx) => format!("P{}", idx),
         None => String::from("N/A"),
     };
@@ -157,9 +158,8 @@ pub fn print_card(
             format!("{} MHz |   {}", freq, bus), // TODO: display status from syspf display list
             format!("{} |", disp_a),
         ],
-        // TODO: Fill real data by powermetrics
         [
-            format!(" {} {}    {}", fan_speed, gpu_temp, gpu_sw_state), // Fan speed and Temp not available
+            format!(" {} {}    {}", fan_speed, gpu_temp, perf_state), // Fan speed and Temp not available
             format!("{} mW |", pwr),
             format!("{} | {}     Default", vram_status, gpu_util),
         ],
