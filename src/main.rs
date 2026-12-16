@@ -9,6 +9,7 @@ use anyhow::Result;
 use chrono::Local;
 use clap::{Arg, ArgAction, Command};
 mod ioaccel;
+mod iokit;
 mod ioreg;
 mod ioreport;
 mod mtlapi;

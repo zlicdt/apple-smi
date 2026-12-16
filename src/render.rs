@@ -8,10 +8,8 @@
 use crate::ioaccel;
 use crate::ioreg;
 use crate::ioreport;
-use crate::pwrmtcs;
 use crate::smc;
 use crate::syspf;
-use crate::utils;
 mod ui;
 use anyhow::Result;
 
@@ -19,14 +17,6 @@ pub fn render() -> Result<()> {
     let (gpu_json, os_json) = syspf::run_syspf()?;
     let root: syspf::Root = serde_json::from_str(&gpu_json)?;
     let os_ver: syspf::SysProf = serde_json::from_str(&os_json)?;
-    let pwrmtcs_outs: pwrmtcs::GpuMetrics = if utils::is_root() {
-        pwrmtcs::run_pwrmtcs()?
-    } else {
-        pwrmtcs::GpuMetrics {
-            gpu_hw_freq: None,
-            // gpu_pwr: None,
-        }
-    };
     let gpu_util = ioaccel::gpu_utilization()?;
     let gpu_stats = ioreport::sample_gpu_stats(200).unwrap_or_default();
     let ioreg_outs = ioreg::run_ioreg()?;
@@ -44,15 +34,7 @@ pub fn render() -> Result<()> {
     ui::print_title();
     ui::print_div_str(2);
     for (i, g) in root.gpus.iter().enumerate() {
-        ui::print_card(
-            i,
-            g,
-            &pwrmtcs_outs,
-            &ioreg_outs,
-            &smc_outs,
-            &gpu_util,
-            &gpu_stats,
-        );
+        ui::print_card(i, g, &ioreg_outs, &smc_outs, &gpu_util, &gpu_stats);
     }
     ui::print_empty_line();
     ui::print_tprocess_header();

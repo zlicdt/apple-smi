@@ -6,6 +6,7 @@
  * Fetch GPU power and performance state via IOReport private API.
  */
 
+use crate::iokit;
 use anyhow::{Result, anyhow};
 use libc::c_void;
 use std::{
@@ -295,6 +296,7 @@ fn add_state_residencies(delta: CFDictionaryRef, totals: &mut Vec<i64>) {
 pub struct GpuStats {
     pub power_w: Option<f32>,
     pub perf_state: Option<usize>,
+    pub freq_mhz: Option<u32>,
 }
 
 pub fn sample_gpu_stats(window_ms: u64) -> Result<GpuStats> {
@@ -340,5 +342,6 @@ pub fn sample_gpu_stats(window_ms: u64) -> Result<GpuStats> {
     Ok(GpuStats {
         power_w: got_power.then(|| acc_watts / slices as f32),
         perf_state,
+        freq_mhz: iokit::gpu_freq_mhz(&residencies),
     })
 }

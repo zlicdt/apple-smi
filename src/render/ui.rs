@@ -110,7 +110,6 @@ pub fn print_title() {
 pub fn print_card(
     i: usize,
     g: &syspf::GpuEntry,
-    p: &pwrmtcs::GpuMetrics,
     v: &ioreg::VramInfo,
     s: &smc::SmcSnapshot,
     u: &ioaccel::UtilsInfo,
@@ -118,7 +117,7 @@ pub fn print_card(
 ) {
     let name: &str = g.name.as_str();
     let bus: &str = g.bus_label();
-    let freq = match p.gpu_hw_freq {
+    let freq = match io.freq_mhz {
         Some(v) => format!("{:>4}", v), // right-align to 4 chars, fill leading spaces as needed
         None => String::from(" N/A"),
     };
