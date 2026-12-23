@@ -189,7 +189,7 @@ pub fn print_tprocess_header() {
         String::from(" Processes:"),
         String::from(
             // "   GPU     ID     Process name                                                  GPU Util",
-            "  GPU   PID    Process name",
+            "  GPU     PID    Process name",
         ),
         String::from(""),
     ];
@@ -205,18 +205,16 @@ pub fn print_tprocess_header() {
 }
 
 pub fn print_processes() {
-    let procs = match pwrmtcs::run_pwrmtcs_procs() {
-        Ok(p) => p,
-        Err(_) => {
-            println!("|{:^89}|", "N/A");
-            print_div_str(3);
-            return;
-        }
+    let procs = if unsafe { libc::geteuid() } == 0 {
+        pwrmtcs::run_pwrmtcs_procs().unwrap_or_default()
+    } else {
+        // Trigger procs.is_empty() by empty vector
+        Vec::new()
     };
 
     if procs.is_empty() {
         println!("|{:^89}|", "N/A");
-        print_div_str(3);
+        print_div_str(0);
         return;
     }
 
@@ -229,7 +227,7 @@ pub fn print_processes() {
         let line = format!(
             // "| {:>5} {:>7}    {} {:>15} |",
             // gpu_col, pid_col, name_col, util_col
-            "| {:>5} {:>7}    {} {:>15} |",
+            "| {:>4} {:>7}    {} {:>16} |",
             gpu_col, pid_col, name_col, ""
         );
         println!("{}", line);
