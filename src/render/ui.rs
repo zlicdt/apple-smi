@@ -213,7 +213,7 @@ pub fn print_processes() {
     };
 
     if procs.is_empty() {
-        println!("|{:^89}|", "N/A");
+        println!("|  {} {:>59} |", "No running processes found", "");
         print_div_str(0);
         return;
     }
